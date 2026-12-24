@@ -1,30 +1,37 @@
-"use client"
+"use client";
+
 import { useUser } from "@clerk/nextjs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ApiError } from "@/lib/fetcher";
 
 export function QueryProvider({ children }: { children: React.ReactNode }) {
   const { user } = useUser();
+  const userId = user?.id;
+  const previousUserId = useRef<string | undefined>(undefined);
   const [queryClient] = useState(
     () =>
       new QueryClient({
         defaultOptions: {
           queries: {
             staleTime: 60 * 1000,
-            refetchOnMount: true,
-            refetchOnWindowFocus: true,
+            // Retry network and server trouble. A 404 or 401 won't change.
+            retry: (failures, error) =>
+              failures < 2 &&
+              !(error instanceof ApiError && error.status < 500),
           },
         },
-      }),
+      })
   );
 
-  // Clear cache when user changes
+  // When someone else signs in, drop the previous person's data
   useEffect(() => {
-    if (user) {
+    if (!userId) return;
+    if (previousUserId.current && previousUserId.current !== userId) {
       queryClient.clear();
-      queryClient.invalidateQueries();
     }
-  }, [user?.id, queryClient]);
+    previousUserId.current = userId;
+  }, [userId, queryClient]);
 
   return (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>

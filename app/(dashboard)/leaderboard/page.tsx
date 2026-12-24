@@ -6,6 +6,10 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Trophy, Medal, Star } from "lucide-react";
+import { ErrorCard } from "@/components/common/error-card";
+import { api } from "@/lib/fetcher";
+import { cn } from "@/lib/utils";
+
 interface LeaderboardEntry {
   id: string;
   name: string | null;
@@ -15,27 +19,40 @@ interface LeaderboardEntry {
   level: number;
   currentStreak: number;
   rank: number;
+  isMe: boolean;
 }
+
+interface Leaderboard {
+  entries: LeaderboardEntry[];
+  userRank: number;
+  userPoints: number;
+  userLevel: number;
+  userStreak: number;
+}
+
+const MEDALS = ["🥇", "🥈", "🥉"];
 
 export default function LeaderboardPage() {
   const { user } = useUser();
 
-  const { data: leaderboard, isLoading } = useQuery({
+  const {
+    data: leaderboard,
+    isLoading,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ["leaderboard"],
-    queryFn: async () => {
-      const res = await fetch("/api/user/leaderboard");
-      if (!res.ok) throw new Error("Failed to fetch leaderboard");
-      return res.json();
-    },
+    queryFn: () => api<Leaderboard>("/api/user/leaderboard"),
   });
 
   const getRankIcon = (rank: number) => {
     if (rank === 1) return <Trophy className="h-5 w-5 text-yellow-500" />;
     if (rank === 2) return <Medal className="h-5 w-5 text-gray-400" />;
     if (rank === 3) return <Medal className="h-5 w-5 text-orange-600" />;
-    return <span className="text-sm text-gray-500">{rank}</span>;
+    return <span className="text-sm text-gray-600">{rank}</span>;
   };
 
+  if (error) return <ErrorCard message={error.message} onRetry={refetch} />;
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-64">
@@ -51,18 +68,18 @@ export default function LeaderboardPage() {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-3xl font-bold">Leaderboard</h1>
-        <p className="text-gray-500 mt-1">Top learners ranked by total XP</p>
+        <h1 className="text-2xl font-bold md:text-3xl">Leaderboard</h1>
+        <p className="text-gray-600 mt-1">Top learners ranked by total XP</p>
       </div>
 
       {/* Your Rank Card */}
       {currentUserRank && (
         <Card className="bg-linear-to-r from-purple-50 to-indigo-50 dark:from-purple-950/20 dark:to-indigo-950/20 border-purple-200 dark:border-purple-800">
-          <CardContent className="pt-6">
+          <CardContent>
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-4">
                 <div className="text-center">
-                  <p className="text-xs text-gray-500">Your Rank</p>
+                  <p className="text-xs text-gray-600">Your Rank</p>
                   <p className="text-2xl font-bold text-purple-600">
                     #{currentUserRank}
                   </p>
@@ -71,8 +88,8 @@ export default function LeaderboardPage() {
                   <p className="font-semibold">
                     {user?.fullName || user?.username || "You"}
                   </p>
-                  <p className="text-sm text-gray-500">
-                    {leaderboard?.userPoints?.toLocaleString() || 0} XP • Level{" "}
+                  <p className="text-sm text-gray-600">
+                    {leaderboard?.userPoints?.toLocaleString("en-US") || 0} XP • Level{" "}
                     {leaderboard?.userLevel || 1}
                   </p>
                 </div>
@@ -89,20 +106,21 @@ export default function LeaderboardPage() {
       {/* Top 3 Podium */}
       {topThree.length > 0 && (
         <div className="grid gap-4 md:grid-cols-3">
-          {topThree.map((entry: LeaderboardEntry, index: number) => (
+          {topThree.map((entry) => (
             <Card
               key={entry.id}
               className={`text-center ${
-                index === 0
+                entry.rank === 1
                   ? "border-yellow-500 bg-linear-to-b from-yellow-50 to-transparent dark:from-yellow-950/20"
-                  : index === 1
+                  : entry.rank === 2
                     ? "border-gray-400"
                     : "border-orange-600"
               }`}
             >
-              <CardContent className="pt-6">
+              <CardContent>
                 <div className="text-4xl mb-2">
-                  {index === 0 ? "🥇" : index === 1 ? "🥈" : "🥉"}
+                  {/* By rank, not position, so ties get the same medal */}
+                  {MEDALS[entry.rank - 1]}
                 </div>
                 <Avatar className="h-16 w-16 mx-auto mb-3">
                   <AvatarImage src={entry.avatarUrl || undefined} />
@@ -116,9 +134,9 @@ export default function LeaderboardPage() {
                   {entry.name || entry.username || "Anonymous"}
                 </p>
                 <p className="text-2xl font-bold text-purple-600 mt-2">
-                  {entry.points.toLocaleString()} XP
+                  {entry.points.toLocaleString("en-US")} XP
                 </p>
-                <p className="text-sm text-gray-500">Level {entry.level}</p>
+                <p className="text-sm text-gray-600">Level {entry.level}</p>
                 <div className="flex items-center justify-center gap-1 mt-2 text-xs text-orange-500">
                   🔥 {entry.currentStreak} day streak
                 </div>
@@ -136,10 +154,15 @@ export default function LeaderboardPage() {
           </CardHeader>
           <CardContent>
             <div className="space-y-3">
-              {restEntries.map((entry: LeaderboardEntry) => (
+              {restEntries.map((entry) => (
                 <div
                   key={entry.id}
-                  className="flex items-center justify-between p-3 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+                  className={cn(
+                    "flex items-center justify-between p-3 rounded-lg transition-colors",
+                    entry.isMe
+                      ? "bg-purple-50"
+                      : "hover:bg-gray-50 dark:hover:bg-gray-800"
+                  )}
                 >
                   <div className="flex items-center gap-4">
                     <div className="w-8 text-center font-semibold">
@@ -157,14 +180,14 @@ export default function LeaderboardPage() {
                       <p className="font-medium">
                         {entry.name || entry.username || "Anonymous"}
                       </p>
-                      <p className="text-xs text-gray-500">
+                      <p className="text-xs text-gray-600">
                         Level {entry.level} • 🔥 {entry.currentStreak} days
                       </p>
                     </div>
                   </div>
                   <div className="text-right">
                     <p className="font-bold text-purple-600">
-                      {entry.points.toLocaleString()} XP
+                      {entry.points.toLocaleString("en-US")} XP
                     </p>
                   </div>
                 </div>
@@ -178,7 +201,7 @@ export default function LeaderboardPage() {
         <Card>
           <CardContent className="text-center py-12">
             <Trophy className="h-12 w-12 mx-auto mb-3 text-gray-400" />
-            <p className="text-gray-500">No leaderboard data yet</p>
+            <p className="text-gray-600">No leaderboard data yet</p>
             <p className="text-sm text-gray-400">
               Complete lessons to earn XP and appear here!
             </p>

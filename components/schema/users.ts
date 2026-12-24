@@ -3,6 +3,8 @@ import { relations, sql } from "drizzle-orm";
 import { userAchievements } from "./achievements";
 import { enrollments } from "./enrollments";
 import { progress } from "./progress";
+import { certificates } from "./certificates";
+import { projectSubmissions } from "./project-submissions";
 
 // Defines the "users" table, storing user profile, authentication and gamification data.
 export const users = pgTable("users", {
@@ -29,4 +31,6 @@ export const usersRelations = relations(users, ({ many }) => ({
   enrollments: many(enrollments),
   progress: many(progress),
   userAchievements: many(userAchievements),
+  certificates: many(certificates),
+  projectSubmissions: many(projectSubmissions),
 }));

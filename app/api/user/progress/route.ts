@@ -1,21 +1,19 @@
 import { NextResponse } from "next/server";
 import { db } from "@/components/schema/drizzle";
 import { courses, enrollments, lessons, progress } from "@/components/schema";
-import { and, eq, inArray, isNull } from "drizzle-orm";
-import { getCurrentUser, unauthorized } from "@/lib/user";
+import { and, eq, inArray } from "drizzle-orm";
+import { jsonError, readJson, withUser } from "@/lib/api";
 import {
   POINTS_PER_LESSON,
   awardPoints,
   checkAchievements,
+  completeCourse,
   updateStreak,
 } from "@/lib/gamification";
 
 // GET: all of the user's lesson progress
 export async function GET() {
-  try {
-    const user = await getCurrentUser();
-    if (!user) return unauthorized();
-
+  return withUser("PROGRESS_GET", async (user) => {
     const userProgress = await db.query.progress.findMany({
       where: eq(progress.userId, user.id),
       with: { lesson: true },
@@ -31,35 +29,22 @@ export async function GET() {
         completedAt: p.completedAt,
       }))
     );
-  } catch (error) {
-    console.error("[PROGRESS_GET]", error);
-    return NextResponse.json(
-      { error: "Failed to fetch progress" },
-      { status: 500 }
-    );
-  }
+  });
 }
 
 // POST: mark a lesson complete → body: { lessonId: string }
 export async function POST(req: Request) {
-  try {
-    const user = await getCurrentUser();
-    if (!user) return unauthorized();
-
-    const { lessonId } = await req.json();
-    if (!lessonId) {
-      return NextResponse.json(
-        { error: "lessonId is required" },
-        { status: 400 }
-      );
+  return withUser("PROGRESS_POST", async (user) => {
+    const body = (await readJson(req)) as { lessonId?: unknown } | null;
+    const lessonId = body?.lessonId;
+    if (typeof lessonId !== "string" || !lessonId) {
+      return jsonError("lessonId is required", 400);
     }
 
     const lesson = await db.query.lessons.findFirst({
       where: eq(lessons.id, lessonId),
     });
-    if (!lesson) {
-      return NextResponse.json({ error: "Lesson not found" }, { status: 404 });
-    }
+    if (!lesson) return jsonError("Lesson not found", 404);
 
     const enrollment = await db.query.enrollments.findFirst({
       where: and(
@@ -67,12 +52,7 @@ export async function POST(req: Request) {
         eq(enrollments.courseId, lesson.courseId)
       ),
     });
-    if (!enrollment) {
-      return NextResponse.json(
-        { error: "Not enrolled in this course" },
-        { status: 403 }
-      );
-    }
+    if (!enrollment) return jsonError("Enroll in this course first", 403);
 
     // Insert, or flip an existing row to completed. Only award XP
     // when the row actually changed, so double-clicks don't double-award.
@@ -119,50 +99,27 @@ export async function POST(req: Request) {
       ),
       columns: { id: true },
     });
-    const completedCount = done.length;
-    const courseCompleted =
-      courseLessons.length > 0 && completedCount === courseLessons.length;
+    const allDone = done.length === courseLessons.length;
 
-    if (courseCompleted) {
-      // Only the request that flips completedAt from null awards the bonus
-      const flipped = await db
-        .update(enrollments)
-        .set({ completed: true, completedAt: now })
-        .where(
-          and(eq(enrollments.id, enrollment.id), isNull(enrollments.completedAt))
-        )
-        .returning();
-
-      if (flipped.length > 0) {
-        const course = await db.query.courses.findFirst({
-          where: eq(courses.id, lesson.courseId),
-        });
-        const bonus = course?.points ?? 0;
-        pointsAwarded += bonus;
-        await awardPoints(user.id, bonus);
-      }
+    if (allDone && !enrollment.completedAt) {
+      const course = await db.query.courses.findFirst({
+        where: eq(courses.id, lesson.courseId),
+      });
+      if (course) pointsAwarded += await completeCourse(user, course);
     }
 
     const streak = await updateStreak(user.id);
     const newAchievements = await checkAchievements(user.id);
 
     return NextResponse.json({
-      message: newlyCompleted
-        ? "Lesson marked as complete"
-        : "Lesson already completed",
-      completedLessons: completedCount,
+      completedLessons: done.length,
       totalLessons: courseLessons.length,
-      progress: Math.round((completedCount / courseLessons.length) * 100),
-      courseCompleted,
+      progress: Math.round((done.length / courseLessons.length) * 100),
+      // True only for the request that finished the course
+      courseCompleted: allDone && !enrollment.completedAt,
       pointsAwarded,
       streak,
       newAchievements,
     });
-  } catch (error) {
-    console.error("[PROGRESS_POST]", error);
-    return NextResponse.json(
-      { error: "Failed to update progress" },
-      { status: 500 }
-    );
-  }
+  });
 }

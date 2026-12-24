@@ -2,15 +2,13 @@ import { NextResponse } from "next/server";
 import { db } from "@/components/schema/drizzle";
 import { progress } from "@/components/schema";
 import { and, eq, gte } from "drizzle-orm";
-import { getCurrentUser, unauthorized } from "@/lib/user";
-import { getActiveStreak, toDateKey, updateStreak } from "@/lib/gamification";
+import { withUser } from "@/lib/api";
+import { getActiveStreak, toDateKey } from "@/lib/levels";
 
-// GET: current streak + last 7 days of activity
+// GET /api/user/streak — current streak + the last 7 days of lessons.
+// Streaks only grow when the user enrolls, finishes a lesson or submits a project.
 export async function GET() {
-  try {
-    const user = await getCurrentUser();
-    if (!user) return unauthorized();
-
+  return withUser("STREAK_GET", async (user) => {
     const weekAgo = new Date();
     weekAgo.setUTCDate(weekAgo.getUTCDate() - 6);
     weekAgo.setUTCHours(0, 0, 0, 0);
@@ -21,13 +19,13 @@ export async function GET() {
         eq(progress.completed, true),
         gte(progress.completedAt, weekAgo)
       ),
+      columns: { completedAt: true },
     });
 
     const activeDays = new Set(
-      recent
-        .filter((p) => p.completedAt)
-        .map((p) => toDateKey(new Date(p.completedAt!)))
+      recent.flatMap((p) => (p.completedAt ? [toDateKey(p.completedAt)] : []))
     );
+    if (user.lastActive) activeDays.add(toDateKey(user.lastActive));
 
     const week = Array.from({ length: 7 }, (_, i) => {
       const d = new Date(weekAgo);
@@ -46,40 +44,8 @@ export async function GET() {
     return NextResponse.json({
       currentStreak: getActiveStreak(user),
       longestStreak: user.longestStreak,
-      lastActive: user.lastActive,
-      activeToday: user.lastActive
-        ? toDateKey(user.lastActive) === toDateKey()
-        : false,
+      activeToday: activeDays.has(toDateKey()),
       week,
     });
-  } catch (error) {
-    console.error("[STREAK_GET]", error);
-    return NextResponse.json(
-      { error: "Failed to fetch streak" },
-      { status: 500 }
-    );
-  }
-}
-
-// POST: record activity for today
-export async function POST() {
-  try {
-    const user = await getCurrentUser();
-    if (!user) return unauthorized();
-
-    const result = await updateStreak(user.id);
-
-    return NextResponse.json({
-      ...result,
-      message: result.increased
-        ? `🔥 ${result.currentStreak}-day streak!`
-        : "Already counted today",
-    });
-  } catch (error) {
-    console.error("[STREAK_POST]", error);
-    return NextResponse.json(
-      { error: "Failed to update streak" },
-      { status: 500 }
-    );
-  }
+  });
 }

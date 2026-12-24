@@ -1,392 +1,236 @@
 "use client";
 
-import { useParams } from "next/navigation";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { Progress } from "@/components/ui/progress";
-import { Badge } from "@/components/ui/badge";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  CheckCircle,
-  PlayCircle,
-  Lock,
-  Clock,
-  Award,
-  FileText,
-  Video,
-} from "lucide-react";
-import { cn } from "@/lib/utils";
 import { useState } from "react";
-import { EnrollButton } from "@/components/common/enroll-button";
-import { YouTubeVideo } from "@/components/common/youtube-video";
-
-interface Lesson {
-  id: string;
-  title: string;
-  content: string;
-  videoUrl: string | null;
-  order: number;
-  completed: boolean;
-}
-
-interface CourseDetail {
-  id: string;
-  title: string;
-  description: string | null;
-  thumbnail: string | null;
-  duration: number;
-  points: number;
-  enrolled: boolean;
-  lessons: Lesson[];
-}
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Award,
+  CheckCircle,
+  ChevronLeft,
+  Clock,
+  Lock,
+  PlayCircle,
+} from "lucide-react";
+import { ButtonLink } from "@/components/common/button-link";
+import { DifficultyBadge } from "@/components/common/difficulty-badge";
+import { EnrollButton, LeaveCourseButton } from "@/components/common/enroll-button";
+import { ErrorCard } from "@/components/common/error-card";
+import { LessonDialog } from "@/components/course/lesson-dialog";
+import { useRewardToasts, useToast } from "@/components/providers/toast-provider";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
+import { api } from "@/lib/fetcher";
+import { formatDuration } from "@/lib/format";
+import type { CourseDetail, Lesson, Reward } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export default function CourseDetailPage() {
-  const { courseId } = useParams();
+  const { courseId } = useParams<{ courseId: string }>();
   const queryClient = useQueryClient();
-  const [selectedLesson, setSelectedLesson] = useState<Lesson | null>(null);
+  const toast = useToast();
+  const showRewards = useRewardToasts();
+  const [openLessonId, setOpenLessonId] = useState<string | null>(null);
 
   const {
     data: course,
-    isLoading,
+    error,
     refetch,
-  } = useQuery<CourseDetail>({
+  } = useQuery({
     queryKey: ["course", courseId],
-    queryFn: async () => {
-      const res = await fetch(`/api/courses/${courseId}`);
-      if (!res.ok) throw new Error("Failed to fetch course");
-      return res.json();
-    },
+    queryFn: () => api<CourseDetail>(`/api/courses/${courseId}`),
   });
 
-  const completeLessonMutation = useMutation({
-    mutationFn: async (lessonId: string) => {
-      const res = await fetch("/api/user/progress", {
+  const complete = useMutation({
+    mutationFn: (lesson: Lesson) =>
+      api<Reward>("/api/user/progress", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ lessonId, completed: true }),
-      });
-      if (!res.ok) throw new Error("Failed to update progress");
-      return res.json();
+        body: JSON.stringify({ lessonId: lesson.id }),
+      }),
+    onSuccess: async (reward, lesson) => {
+      showRewards(reward);
+      await queryClient.invalidateQueries();
+      // Move on, unless the learner closed the dialog or changed lesson
+      const index = lessons.findIndex((l) => l.id === lesson.id);
+      const nextId = lessons[index + 1]?.id ?? null;
+      setOpenLessonId((open) => (open === lesson.id ? nextId : open));
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["course", courseId] });
-      queryClient.invalidateQueries({ queryKey: ["courses"] });
-      queryClient.invalidateQueries({ queryKey: ["stats"] });
-      queryClient.invalidateQueries({ queryKey: ["achievements"] });
-      queryClient.invalidateQueries({ queryKey: ["leaderboard"] });
-    },
+    onError: (err) => toast(err.message, "error"),
   });
 
-  const handleEnrollChange = () => {
-    refetch();
-    queryClient.invalidateQueries({ queryKey: ["courses"] });
-    queryClient.invalidateQueries({ queryKey: ["stats"] });
-    queryClient.invalidateQueries({ queryKey: ["achievements"] });
-  };
-
-  const getYouTubeId = (url: string) => {
-    if (!url) return null;
-    const regExp =
-      /^.*(youtu.be\/|v\/|u\/\w\/|embed\/|watch\?v=|&v=)([^#&?]*).*/;
-    const match = url.match(regExp);
-    return match && match[2].length === 11 ? match[2] : null;
-  };
-
-  if (isLoading) {
+  if (error) return <ErrorCard message={error.message} onRetry={refetch} />;
+  if (!course) {
     return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-purple-600" />
+      <div className="space-y-6">
+        <Skeleton className="h-56 rounded-xl" />
+        <Skeleton className="h-96 rounded-xl" />
       </div>
     );
   }
 
-  const completedLessons =
-    course?.lessons?.filter((l) => l.completed).length || 0;
-  const totalLessons = course?.lessons?.length || 0;
-  const progress =
-    totalLessons > 0 ? (completedLessons / totalLessons) * 100 : 0;
+  const { lessons, enrolled } = course;
+  const openIndex = lessons.findIndex((l) => l.id === openLessonId);
+  const completedCount = lessons.filter((l) => l.completed).length;
+  const progress = lessons.length
+    ? Math.round((completedCount / lessons.length) * 100)
+    : 0;
+  const nextLesson = lessons.find((l) => !l.completed);
+  const unlocked = (lesson?: Lesson) =>
+    lesson && !lesson.locked ? lesson : undefined;
 
   return (
     <div className="space-y-6">
-      {/* Course Header */}
-      <div className="relative h-64 rounded-xl overflow-hidden">
-        <div className="absolute inset-0 bg-gradient-to-r from-purple-600 to-indigo-600">
-          <div className="absolute inset-0 bg-black/50" />
+      <Link
+        href="/courses"
+        className="inline-flex items-center gap-1 text-sm text-gray-600 hover:text-purple-700"
+      >
+        <ChevronLeft className="size-4" /> All courses
+      </Link>
+
+      <section className="rounded-xl bg-linear-to-r from-purple-700 to-indigo-800 p-6 text-white md:p-8">
+        <DifficultyBadge difficulty={course.difficulty} />
+        <h1 className="mt-3 text-2xl font-bold text-balance md:text-4xl">
+          {course.title}
+        </h1>
+        {course.description && (
+          <p className="mt-2 line-clamp-3 max-w-2xl text-white/85 md:text-lg">
+            {course.description}
+          </p>
+        )}
+        <div className="mt-5 flex flex-wrap items-center gap-x-6 gap-y-3 text-sm">
+          <span className="flex items-center gap-1.5">
+            <PlayCircle className="size-4" /> {lessons.length} lessons
+          </span>
+          <span className="flex items-center gap-1.5">
+            <Clock className="size-4" /> About {formatDuration(course.duration)}
+          </span>
+          <span className="flex items-center gap-1.5">
+            <Award className="size-4" /> {course.points} XP bonus
+          </span>
         </div>
-        <div className="absolute inset-0 flex items-center p-8">
-          <div className="max-w-3xl flex-1">
-            <div className="flex items-center gap-2 mb-4">
-              <Badge
-                variant="outline"
-                className="bg-white/20 text-white border-white/30"
-              >
-                <Clock className="h-3 w-3 mr-1" />
-                {course?.duration} min
-              </Badge>
-              <Badge
-                variant="outline"
-                className="bg-white/20 text-white border-white/30"
-              >
-                <Award className="h-3 w-3 mr-1" />
-                {course?.points} XP
-              </Badge>
-            </div>
-            <h1 className="text-4xl font-bold text-white mb-2">
-              {course?.title}
-            </h1>
-            <p className="text-white/80 text-lg">{course?.description}</p>
-          </div>
+      </section>
 
-          <div className="ml-4">
-            <EnrollButton
-              courseId={courseId as string}
-              isEnrolled={course?.enrolled || false}
-              onEnrollChange={handleEnrollChange}
-              size="lg"
-            />
-          </div>
-        </div>
-      </div>
-
-      <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2 space-y-6">
-          <Tabs defaultValue="lessons" className="space-y-4">
-            <TabsList>
-              <TabsTrigger value="lessons">Lessons</TabsTrigger>
-              <TabsTrigger value="overview">Overview</TabsTrigger>
-            </TabsList>
-
-            <TabsContent value="lessons" className="space-y-4">
-              {course?.lessons?.map((lesson, index) => {
-                const isLocked = !course?.enrolled && index > 0;
-                const canStart =
-                  course?.enrolled &&
-                  (index === 0 || course?.lessons[index - 1]?.completed);
-                const hasVideo =
-                  lesson.videoUrl && getYouTubeId(lesson.videoUrl);
-
-                return (
-                  <div
-                    key={lesson.id}
-                    className={cn(
-                      "flex items-center justify-between p-4 rounded-lg border transition-all cursor-pointer",
-                      lesson.completed &&
-                        "bg-green-50 dark:bg-green-900/20 border-green-200",
-                      selectedLesson?.id === lesson.id &&
-                        "ring-2 ring-purple-500",
-                    )}
-                    onClick={() => setSelectedLesson(lesson)}
-                  >
-                    <div className="flex items-center gap-4 flex-1">
-                      <div
-                        className={cn(
-                          "w-8 h-8 rounded-full flex items-center justify-center",
-                          lesson.completed
-                            ? "bg-green-500"
-                            : isLocked
-                              ? "bg-gray-300"
-                              : "bg-purple-500",
-                        )}
-                      >
-                        {lesson.completed ? (
-                          <CheckCircle className="h-5 w-5 text-white" />
-                        ) : isLocked ? (
-                          <Lock className="h-4 w-4 text-white" />
-                        ) : (
-                          <span className="text-white text-sm font-bold">
-                            {index + 1}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex-1">
-                        <div className="flex items-center gap-2">
-                          {hasVideo && (
-                            <Video className="h-4 w-4 text-blue-500" />
-                          )}
-                          <h3 className="font-medium">{lesson.title}</h3>
-                        </div>
-                        <p className="text-sm text-gray-500">
-                          Lesson {index + 1} of {totalLessons}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      {!course?.enrolled && index === 0 && (
-                        <div className="text-sm text-orange-500 mr-2">
-                          Enroll to start
-                        </div>
-                      )}
-                      {!lesson.completed && canStart && (
-                        <Button
-                          size="sm"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            completeLessonMutation.mutate(lesson.id);
-                          }}
-                          className="bg-purple-600 hover:bg-purple-700"
-                        >
-                          <PlayCircle className="h-4 w-4 mr-2" />
-                          Complete
-                        </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setSelectedLesson(lesson);
-                        }}
-                      >
-                        <FileText className="h-4 w-4" />
-                      </Button>
-                    </div>
-                  </div>
-                );
-              })}
-            </TabsContent>
-
-            <TabsContent value="overview">
-              <Card>
-                <CardContent className="p-6">
-                  <h3 className="font-semibold mb-4">About this course</h3>
-                  <p className="text-gray-600 dark:text-gray-400 mb-4">
-                    {course?.description}
+      <div className="grid items-start gap-6 lg:grid-cols-3">
+        {/* First on phones, so the next step is visible without scrolling */}
+        <Card className="lg:order-2">
+          <CardHeader>
+            <CardTitle>{enrolled ? "Your progress" : "Join this course"}</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {!enrolled ? (
+              <>
+                <p className="text-gray-600">
+                  Free to join. Earn 10 XP a lesson, plus {course.points} XP and
+                  a certificate when you finish.
+                </p>
+                <EnrollButton courseId={course.id} className="w-full" />
+              </>
+            ) : (
+              <>
+                <div>
+                  <p className="text-4xl font-bold text-purple-700 tabular-nums">
+                    {progress}%
                   </p>
-                  {!course?.enrolled && (
-                    <div className="mt-4 p-4 bg-purple-50 dark:bg-purple-950/20 rounded-lg">
-                      <p className="text-purple-600 dark:text-purple-400">
-                        Click the &quot;Enroll Now&quot; button above to start this
-                        course!
-                      </p>
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-            </TabsContent>
-          </Tabs>
-        </div>
-
-        <div className="space-y-6">
-          <Card>
-            <CardHeader>
-              <CardTitle>Your Progress</CardTitle>
-            </CardHeader>
-            <CardContent>
-              {course?.enrolled ? (
-                <>
-                  <div className="text-center mb-6">
-                    <div className="text-5xl font-bold text-purple-600 mb-2">
-                      {progress.toFixed(0)}%
-                    </div>
-                    <Progress value={progress} className="h-2 mb-4" />
-                    <p className="text-sm text-gray-500">
-                      {completedLessons} of {totalLessons} lessons completed
-                    </p>
-                  </div>
-
-                  {progress === 100 && (
-                    <div className="p-4 bg-green-50 dark:bg-green-900/20 rounded-lg text-center">
-                      <CheckCircle className="h-8 w-8 text-green-500 mx-auto mb-2" />
-                      <p className="text-green-600 font-semibold">
-                        🎉 Congratulations!
-                      </p>
-                      <p className="text-sm text-gray-500 mt-1">
-                        You earned {course?.points} XP
-                      </p>
-                    </div>
-                  )}
-                </>
-              ) : (
-                <div className="text-center py-6">
-                  <Lock className="h-12 w-12 mx-auto mb-3 text-gray-400" />
-                  <p className="text-gray-500">Enroll to track your progress</p>
-                  <EnrollButton
-                    courseId={courseId as string}
-                    isEnrolled={false}
-                    onEnrollChange={handleEnrollChange}
-                    size="sm"
-                    variant="default"
-                  />
+                  <p className="mb-3 text-gray-600">
+                    {completedCount} of {lessons.length} lessons completed
+                  </p>
+                  <Progress value={progress} aria-label="Course progress" />
                 </div>
-              )}
-            </CardContent>
-          </Card>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>Course Details</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <dl className="space-y-3">
-                <div className="flex justify-between py-2 border-b">
-                  <dt className="text-gray-500">Total Duration</dt>
-                  <dd className="font-medium">{course?.duration} minutes</dd>
-                </div>
-                <div className="flex justify-between py-2 border-b">
-                  <dt className="text-gray-500">Lessons</dt>
-                  <dd className="font-medium">{totalLessons}</dd>
-                </div>
-                <div className="flex justify-between py-2 border-b">
-                  <dt className="text-gray-500">Total XP</dt>
-                  <dd className="font-medium text-yellow-600">
-                    {course?.points} XP
-                  </dd>
-                </div>
-                <div className="flex justify-between py-2">
-                  <dt className="text-gray-500">Certificate</dt>
-                  <dd className="font-medium text-green-600">Yes</dd>
-                </div>
-              </dl>
-            </CardContent>
-          </Card>
-        </div>
-      </div>
-
-      {/* Lesson Modal */}
-      {selectedLesson && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
-          <Card className="max-w-4xl w-full max-h-[90vh] overflow-y-auto">
-            <CardHeader>
-              <CardTitle className="flex items-center gap-2">
-                <Video className="h-5 w-5 text-purple-600" />
-                {selectedLesson.title}
-              </CardTitle>
-            </CardHeader>
-            <CardContent>
-              {selectedLesson.videoUrl &&
-                getYouTubeId(selectedLesson.videoUrl) && (
-                  <YouTubeVideo
-                    videoId={getYouTubeId(selectedLesson.videoUrl)!}
-                    title={selectedLesson.title}
-                  />
-                )}
-
-              <div className="flex justify-end gap-2 mt-6 pt-4 border-t">
-                <Button
-                  variant="outline"
-                  onClick={() => setSelectedLesson(null)}
-                >
-                  Close
-                </Button>
-                {course?.enrolled && !selectedLesson.completed && (
-                  <Button
-                    onClick={() => {
-                      completeLessonMutation.mutate(selectedLesson.id);
-                      setSelectedLesson(null);
-                    }}
-                    className="bg-purple-600 hover:bg-purple-700"
+                {course.certificateId && (
+                  <ButtonLink
+                    size="lg"
+                    href={`/certificates/${course.certificateId}`}
+                    className="w-full bg-green-700 text-white hover:bg-green-800"
                   >
-                    Mark as Complete
+                    <Award /> View certificate
+                  </ButtonLink>
+                )}
+                {nextLesson && (
+                  <Button
+                    size="lg"
+                    onClick={() => setOpenLessonId(nextLesson.id)}
+                    className="w-full bg-purple-600 text-white hover:bg-purple-700"
+                  >
+                    <PlayCircle />
+                    {completedCount === 0 ? "Start first lesson" : "Continue"}
                   </Button>
                 )}
-              </div>
-            </CardContent>
-          </Card>
-        </div>
-      )}
+                {!course.completedAt && <LeaveCourseButton courseId={course.id} />}
+              </>
+            )}
+          </CardContent>
+        </Card>
+
+        <section aria-labelledby="lessons-heading" className="lg:col-span-2">
+          <h2 id="lessons-heading" className="mb-3 text-lg font-semibold">
+            Lessons
+          </h2>
+          {lessons.length === 0 && (
+            <p className="text-gray-600">This course has no lessons yet.</p>
+          )}
+          <ol className="space-y-2">
+            {lessons.map((lesson, index) => (
+              <li key={lesson.id}>
+                <button
+                  type="button"
+                  disabled={lesson.locked}
+                  onClick={() => setOpenLessonId(lesson.id)}
+                  className={cn(
+                    "flex w-full items-center gap-4 rounded-lg border bg-white p-4 text-left transition-colors focus-visible:ring-3 focus-visible:ring-purple-500/60 focus-visible:outline-none dark:bg-gray-900",
+                    lesson.locked
+                      ? "cursor-not-allowed text-gray-500"
+                      : "hover:border-purple-300 hover:bg-purple-50 dark:hover:bg-gray-800",
+                    lesson.completed && "border-green-200 bg-green-50"
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "flex size-8 shrink-0 items-center justify-center rounded-full text-sm font-bold text-white",
+                      lesson.completed
+                        ? "bg-green-600"
+                        : lesson.locked
+                          ? "bg-gray-400"
+                          : "bg-purple-600"
+                    )}
+                  >
+                    {lesson.completed ? (
+                      <CheckCircle className="size-5" />
+                    ) : lesson.locked ? (
+                      <Lock className="size-4" />
+                    ) : (
+                      index + 1
+                    )}
+                  </span>
+                  <span className="min-w-0 flex-1 font-medium">{lesson.title}</span>
+                  <span className="shrink-0 text-sm text-gray-500">
+                    {lesson.completed
+                      ? "Done"
+                      : lesson.locked
+                        ? "Locked"
+                        : enrolled
+                          ? "Open"
+                          : "Free preview"}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+        </section>
+      </div>
+
+      <LessonDialog
+        lesson={lessons[openIndex] ?? null}
+        total={lessons.length}
+        enrolled={enrolled}
+        isSaving={complete.isPending}
+        previous={unlocked(lessons[openIndex - 1])}
+        next={unlocked(lessons[openIndex + 1])}
+        onSelect={setOpenLessonId}
+        onComplete={(lesson) => complete.mutate(lesson)}
+      />
     </div>
   );
 }

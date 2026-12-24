@@ -1,173 +1,242 @@
 "use client";
 
 import { useEffect } from "react";
+import Link from "next/link";
 import { useUser } from "@clerk/nextjs";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { BookOpen, Trophy, Flame, Zap, Loader2 } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { BookOpen, Check, Flame, Hammer, Trophy, Zap } from "lucide-react";
+import { ButtonLink } from "@/components/common/button-link";
+import { ErrorCard } from "@/components/common/error-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-
-interface RecentActivity {
-  id: string;
-  lessonTitle: string;
-  courseTitle: string;
-  completedAt: string;
-}
+import { Progress } from "@/components/ui/progress";
+import { Skeleton } from "@/components/ui/skeleton";
+import { api } from "@/lib/fetcher";
+import { formatDate } from "@/lib/format";
+import type { CourseSummary, StreakInfo, UserStats } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export default function DashboardPage() {
-  const { user, isLoaded: isUserLoaded } = useUser();
+  const { user } = useUser();
+  const queryClient = useQueryClient();
+  const userId = user?.id;
 
-  // Sync user mutation
-  const syncUserMutation = useMutation({
-    mutationFn: async () => {
-      const res = await fetch("/api/user/stat/sync", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
-      if (!res.ok) throw new Error("Failed to sync user");
-      const data = await res.json();
-      console.log("User synced:", data);
-      return data;
-    },
-    onSuccess: () => {
-      refetch();
-    },
-  });
+  // Copy the latest name and photo from Clerk once per visit
+  useEffect(() => {
+    if (!userId) return;
+    api("/api/user/stat/sync", { method: "POST" })
+      .then(() => queryClient.invalidateQueries({ queryKey: ["leaderboard"] }))
+      // Not worth interrupting the user: it's tried again next visit
+      .catch((error) => console.error("Profile sync failed:", error));
+  }, [userId, queryClient]);
 
-  // Fetch user stats
   const {
     data: stats,
-    isLoading,
+    error,
     refetch,
   } = useQuery({
-    queryKey: ["stats", user?.id],
-    queryFn: async () => {
-      const res = await fetch("/api/user/stat");
-      if (!res.ok) throw new Error("Failed to fetch stats");
-      const data = await res.json();
-      return data;
-    },
+    queryKey: ["stats"],
+    queryFn: () => api<UserStats>("/api/user/stat"),
     enabled: !!user,
-    staleTime: 30000,
+  });
+  const { data: streak } = useQuery({
+    queryKey: ["streak"],
+    queryFn: () => api<StreakInfo>("/api/user/streak"),
+    enabled: !!user,
+  });
+  const { data: courses } = useQuery({
+    queryKey: ["courses"],
+    queryFn: () => api<CourseSummary[]>("/api/courses"),
+    enabled: !!user,
   });
 
-  // Sync user on first load
-  useEffect(() => {
-    if (isUserLoaded && user) {
-      syncUserMutation.mutate();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isUserLoaded, user?.id]);
-
-  if (!isUserLoaded || isLoading) {
+  if (error) return <ErrorCard message={error.message} onRetry={refetch} />;
+  if (!stats) {
     return (
-      <div className="flex h-[60vh] items-center justify-center">
-        <Loader2 className="h-8 w-8 animate-spin text-gray-400" />
+      <div className="space-y-6">
+        <Skeleton className="h-10 w-64" />
+        <Skeleton className="h-28 rounded-xl" />
+        <Skeleton className="h-64 rounded-xl" />
       </div>
     );
   }
 
+  const inProgress = (courses ?? []).filter(
+    (c) => c.enrolled && c.progress < 100
+  );
   const statCards = [
-    {
-      title: "Total XP",
-      value: stats?.totalXp ?? 0,
-      icon: Zap,
-      color: "text-yellow-500",
-      bg: "bg-yellow-50",
-    },
-    {
-      title: "Current Streak",
-      value: `${stats?.currentStreak ?? 0} days`,
-      icon: Flame,
-      color: "text-orange-500",
-      bg: "bg-orange-50",
-    },
-    {
-      title: "Lessons Completed",
-      value: stats?.lessonsCompleted ?? 0,
-      icon: BookOpen,
-      color: "text-blue-500",
-      bg: "bg-blue-50",
-    },
-    {
-      title: "Achievements",
-      value: stats?.achievementsCount ?? 0,
-      icon: Trophy,
-      color: "text-purple-500",
-      bg: "bg-purple-50",
-    },
+    { title: "Total XP", value: stats.totalXp.toLocaleString("en-US"), icon: Zap, color: "bg-yellow-50 text-yellow-600" },
+    { title: "Lessons done", value: stats.lessonsCompleted, icon: BookOpen, color: "bg-blue-50 text-blue-600" },
+    { title: "Projects built", value: stats.projectsSubmitted, icon: Hammer, color: "bg-green-50 text-green-700" },
+    { title: "Achievements", value: stats.achievementsCount, icon: Trophy, color: "bg-purple-50 text-purple-600" },
   ];
 
   return (
-    <div className="space-y-8 p-6">
-      {/* Welcome */}
+    <div className="space-y-6">
       <div>
-        <h1 className="text-3xl font-bold">
-          Welcome back, {user?.firstName || "Learner"}! 👋
-        </h1>
-        <p className="mt-1 text-gray-500">
-          Keep up the great work. Here&apos;s your learning progress.
+        <h1 className="text-2xl font-bold md:text-3xl">Dashboard</h1>
+        <p className="mt-1 text-gray-600">
+          {streak?.activeToday
+            ? "You've learned something today. Nice work."
+            : stats.currentStreak > 0
+              ? "Finish a lesson today to keep your streak going."
+              : "Finish a lesson today to start a streak."}
         </p>
       </div>
 
-      {/* Stats Grid */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {statCards.map((stat) => {
-          const Icon = stat.icon;
-          return (
-            <Card key={stat.title}>
-              <CardContent className="flex items-center gap-4 p-6">
-                <div className={`rounded-lg p-3 ${stat.bg}`}>
-                  <Icon className={`h-6 w-6 ${stat.color}`} />
-                </div>
-                <div>
-                  <p className="text-sm text-gray-500">{stat.title}</p>
-                  <p className="text-2xl font-bold">{stat.value}</p>
-                </div>
-              </CardContent>
-            </Card>
-          );
-        })}
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {statCards.map(({ title, value, icon: Icon, color }) => (
+          <Card key={title} size="sm">
+            <CardContent className="flex flex-row items-center gap-3 md:gap-4">
+              <div className={cn("hidden rounded-lg p-3 sm:block", color)}>
+                <Icon className="size-6" />
+              </div>
+              <div>
+                <p className="text-sm text-gray-600">{title}</p>
+                <p className="text-2xl font-bold tabular-nums">{value}</p>
+              </div>
+            </CardContent>
+          </Card>
+        ))}
       </div>
 
-      {/* Recent Activity */}
-      <Card>
-        <CardHeader>
-          <CardTitle>Recent Activity</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {stats?.recentActivity && stats.recentActivity.length > 0 ? (
-            <div className="space-y-4">
-              {stats.recentActivity.map((activity: RecentActivity) => (
-                <div
-                  key={activity.id}
-                  className="flex items-center justify-between rounded-lg border p-4"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="rounded-full bg-green-50 p-2">
-                      <BookOpen className="h-4 w-4 text-green-600" />
-                    </div>
-                    <div>
-                      <p className="font-medium">{activity.lessonTitle}</p>
-                      <p className="text-sm text-gray-500">
-                        {activity.courseTitle}
-                      </p>
-                    </div>
-                  </div>
-                  <p className="text-xs text-gray-400">
-                    {new Date(activity.completedAt).toLocaleDateString()}
+      <div className="grid items-start gap-6 lg:grid-cols-3">
+        <div className="space-y-6 lg:col-span-2">
+          <Card>
+            <CardHeader>
+              <CardTitle>Continue learning</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {inProgress.length > 0 ? (
+                <ul className="divide-y">
+                  {inProgress.slice(0, 3).map((course) => (
+                    <li
+                      key={course.id}
+                      className="flex items-center gap-4 py-4 first:pt-0 last:pb-0"
+                    >
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <p className="truncate font-medium">{course.title}</p>
+                        <Progress
+                          value={course.progress}
+                          aria-label={`Progress in ${course.title}`}
+                        />
+                        <p className="text-xs text-gray-600">
+                          {course.completedLessons} of {course.totalLessons} lessons
+                        </p>
+                      </div>
+                      <ButtonLink
+                        variant="outline"
+                        href={`/courses/${course.id}`}
+                      >
+                        Continue
+                      </ButtonLink>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <div className="flex flex-col items-start gap-4">
+                  <p className="text-gray-600">
+                    {stats.coursesCompleted > 0
+                      ? "You're all caught up. Put your skills to work in a project."
+                      : "You haven't started a course yet."}
                   </p>
+                  <ButtonLink
+                    href={stats.coursesCompleted > 0 ? "/projects" : "/courses"}
+                    className="bg-purple-600 text-white hover:bg-purple-700"
+                  >
+                    {stats.coursesCompleted > 0 ? "Pick a project" : "Browse courses"}
+                  </ButtonLink>
                 </div>
-              ))}
-            </div>
-          ) : (
-            <div className="text-center py-8 text-gray-500">
-              <BookOpen className="h-12 w-12 mx-auto mb-3 text-gray-400" />
-              <p>No activity yet</p>
-              <p className="text-sm">Complete a lesson to get started!</p>
-            </div>
-          )}
-        </CardContent>
-      </Card>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle>Recent activity</CardTitle>
+            </CardHeader>
+            <CardContent>
+              {stats.recentActivity.length > 0 ? (
+                <ul className="divide-y">
+                  {stats.recentActivity.map((activity) => (
+                    <li
+                      key={activity.id}
+                      className="flex items-center justify-between gap-4 py-3 first:pt-0 last:pb-0"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{activity.lessonTitle}</p>
+                        <Link
+                          href={`/courses/${activity.courseId}`}
+                          className="text-sm text-gray-600 hover:text-purple-700"
+                        >
+                          {activity.courseTitle}
+                        </Link>
+                      </div>
+                      {activity.completedAt && (
+                        <span className="shrink-0 text-xs text-gray-500">
+                          {formatDate(activity.completedAt)}
+                        </span>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-gray-600">
+                  Lessons you finish will show up here.
+                </p>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+
+        <div className="space-y-6">
+          <Card>
+            <CardHeader>
+              <CardTitle>Level {stats.level}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2">
+              <Progress value={stats.levelProgress} aria-label="Progress to next level" />
+              <p className="text-gray-600">
+                {stats.nextLevelPoints - stats.totalXp} XP to level {stats.level + 1}
+              </p>
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <Flame className="size-5 text-orange-500" />
+                {stats.currentStreak > 0
+                  ? `${stats.currentStreak}-day streak`
+                  : "No streak yet"}
+              </CardTitle>
+            </CardHeader>
+            <CardContent>
+              <ul className="flex justify-between">
+                {(streak?.week ?? []).map((day) => (
+                  <li key={day.date} className="flex flex-col items-center gap-1.5">
+                    <span
+                      className={cn(
+                        "flex size-8 items-center justify-center rounded-full",
+                        day.active ? "bg-orange-500 text-white" : "bg-gray-100"
+                      )}
+                    >
+                      {day.active && <Check className="size-4" />}
+                      <span className="sr-only">
+                        {day.active ? "Active" : "Not active"}
+                      </span>
+                    </span>
+                    <span className="text-xs text-gray-600">{day.day}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-4 text-gray-600">
+                Longest streak: {stats.longestStreak}{" "}
+                {stats.longestStreak === 1 ? "day" : "days"}
+              </p>
+            </CardContent>
+          </Card>
+        </div>
+      </div>
     </div>
   );
 }

@@ -1,36 +1,73 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# BuildSpace
 
-## Getting Started
+A learning platform where you take short coding courses, then use them in real projects. You earn XP, keep a daily streak and get a certificate when you finish a course.
 
-First, run the development server:
+Built with Next.js 16 (App Router), React 19, TypeScript, PostgreSQL, Drizzle ORM, Clerk, TanStack Query, Tailwind CSS 4 and Base UI.
+
+## Features
+
+- **Courses:** free preview of the first lesson, enrollment, progress and a lesson reader for text and YouTube videos
+- **Projects:** six briefs with requirements. Submit a GitHub repo and see what other learners built
+- **Certificates:** one per finished course, with a public link and a print view
+- **Motivation:** XP, levels, daily streaks, ten achievements and a leaderboard
+- **Works on phones:** full navigation, keyboard-friendly dialogs and reduced-motion support
+
+## Run it
+
+You need Node.js 22 or newer, a PostgreSQL database (such as [Neon](https://neon.tech)) and a [Clerk](https://clerk.com) app.
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install
+cp .env.example .env    # then fill in your keys
+npm run db:push         # create or update the tables
+npm run db:seed         # add the three starter courses
+npm run dev             # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+On Windows Command Prompt, use `copy` instead of `cp`.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+To turn a YouTube channel's playlists into courses, set the two `YOUTUBE_` values and run `npm run fetch:youtube`. Only import channels you have permission to use.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Scripts
 
-## Learn More
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Development server |
+| `npm run build` / `npm start` | Production build and server |
+| `npm test` | Unit tests for levels, streaks, ranks, submissions, the GitHub check and content |
+| `npm run lint` / `npm run typecheck` | Code checks, also run by GitHub Actions |
+| `npm run db:push` | Apply the schema to the database |
+| `npm run db:seed` | Add the starter courses. Safe to run again |
+| `npm run db:studio` | Browse the database |
 
-To learn more about Next.js, take a look at the following resources:
+## Where things live
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```
+app/(dashboard)/     signed-in pages
+app/api/             API routes, all wrapped by withUser() in lib/api.ts
+app/certificates/    public certificate page
+components/schema/   database tables
+content/             courses, project briefs and landing page text
+lib/gamification.ts  XP, streaks, achievements and course completion
+lib/levels.ts        the same rules as plain functions, without the database
+proxy.ts             sends signed-out visitors to sign in
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Decisions worth knowing
 
-## Deploy on Vercel
+- **XP can't be collected twice.** Unique indexes on progress, certificates and submissions decide who gets paid. Points are added only by the request whose insert succeeds, so double-clicks and re-enrolling pay nothing.
+- **Finishing a course is one transaction.** Completion, certificate and bonus all happen, or none do.
+- **Locked lessons stay on the server.** Their text and video links aren't sent until you enroll.
+- **Lesson text is never rendered as HTML**, so imported descriptions can't inject scripts.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Deploy to Vercel
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+1. Push the repo to GitHub and import it on [vercel.com](https://vercel.com).
+2. Add the variables from `.env.example`.
+3. Run `npm run db:push` and `npm run db:seed` once against the production database.
+
+## Known limits
+
+- Days change at midnight UTC, which is 5:45 am in Nepal.
+- A submission is checked for a public GitHub repo, but nobody reviews the code.
+- The UI is light mode only.

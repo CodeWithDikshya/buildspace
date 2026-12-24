@@ -8,19 +8,9 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Card, CardContent } from "@/components/ui/card";
-
-interface Course {
-  id: string;
-  title: string;
-  description: string | null;
-  thumbnail: string | null;
-  duration: number;
-  points: number;
-  totalLessons: number;
-  completedLessons: number;
-  enrolled: boolean;
-  progress: number;
-}
+import { ErrorCard } from "@/components/common/error-card";
+import { api } from "@/lib/fetcher";
+import type { CourseSummary } from "@/lib/types";
 
 type Filter = "all" | "enrolled" | "completed";
 
@@ -28,13 +18,14 @@ export default function CoursesPage() {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
 
-  const { data: courses = [], isLoading, isError } = useQuery<Course[]>({
+  const {
+    data: courses = [],
+    isLoading,
+    error,
+    refetch,
+  } = useQuery({
     queryKey: ["courses"],
-    queryFn: async () => {
-      const res = await fetch("/api/courses");
-      if (!res.ok) throw new Error("Failed to fetch courses");
-      return res.json();
-    },
+    queryFn: () => api<CourseSummary[]>("/api/courses"),
   });
 
   const visible = useMemo(() => {
@@ -56,7 +47,7 @@ export default function CoursesPage() {
         <div>
           <h1 className="text-3xl font-bold">Courses</h1>
           <p className="text-gray-500 mt-1">
-            Pick a course and start building
+            Learn a skill, then use it in a project
           </p>
         </div>
         <div className="relative w-full md:w-72">
@@ -65,6 +56,7 @@ export default function CoursesPage() {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search courses..."
+            aria-label="Search courses"
             className="pl-9"
           />
         </div>
@@ -76,7 +68,9 @@ export default function CoursesPage() {
           <TabsTrigger value="enrolled">
             Enrolled ({courses.filter((c) => c.enrolled).length})
           </TabsTrigger>
-          <TabsTrigger value="completed">Completed</TabsTrigger>
+          <TabsTrigger value="completed">
+            Completed ({courses.filter((c) => c.progress === 100).length})
+          </TabsTrigger>
         </TabsList>
       </Tabs>
 
@@ -90,19 +84,15 @@ export default function CoursesPage() {
             </div>
           ))}
         </div>
-      ) : isError ? (
-        <Card>
-          <CardContent className="py-12 text-center text-red-500">
-            Couldn&apos;t load courses. Please try again.
-          </CardContent>
-        </Card>
+      ) : error ? (
+        <ErrorCard message={error.message} onRetry={refetch} />
       ) : visible.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center">
             <BookOpen className="h-12 w-12 mx-auto mb-3 text-gray-400" />
             <p className="text-gray-500">
               {courses.length === 0
-                ? "No courses yet. Run `npm run fetch:youtube` to import some."
+                ? "No courses yet. Run `npm run db:seed` to add the starter courses."
                 : "No courses match your filters."}
             </p>
           </CardContent>
@@ -110,16 +100,7 @@ export default function CoursesPage() {
       ) : (
         <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
           {visible.map((course) => (
-            <CourseCard
-              key={course.id}
-              id={course.id}
-              title={course.title}
-              description={course.description}
-              thumbnail={course.thumbnail}
-              duration={course.duration}
-              points={course.points}
-              progress={course.enrolled ? course.progress : undefined}
-            />
+            <CourseCard key={course.id} course={course} />
           ))}
         </div>
       )}

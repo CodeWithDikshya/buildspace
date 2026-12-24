@@ -1,63 +1,29 @@
 import { db } from "@/components/schema/drizzle";
 import {
   achievements,
+  certificates,
   enrollments,
   progress,
+  projectSubmissions,
   userAchievements,
   users,
 } from "@/components/schema";
-import { and, count, eq, isNotNull, sql } from "drizzle-orm";
+import { and, count, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { POINTS_PER_LEVEL, nextStreak, toDateKey } from "@/lib/levels";
 
-// ---------- Levels ----------
-
-export const POINTS_PER_LEVEL = 100;
-export const POINTS_PER_LESSON = 10;
-
-export function calculateLevel(points: number): number {
-  return Math.floor(points / POINTS_PER_LEVEL) + 1;
-}
-
-export function calculateNextLevelPoints(level: number): number {
-  return level * POINTS_PER_LEVEL;
-}
-
-export function calculateLevelProgress(points: number): number {
-  const level = calculateLevel(points);
-  const start = (level - 1) * POINTS_PER_LEVEL;
-  return Math.round(((points - start) / POINTS_PER_LEVEL) * 100);
-}
+export * from "@/lib/levels";
 
 // ---------- Streaks ----------
-
-export function toDateKey(date: Date = new Date()) {
-  return date.toISOString().slice(0, 10);
-}
-
-export function daysBetween(a: string, b: string) {
-  return Math.round(
-    (new Date(b).getTime() - new Date(a).getTime()) / 86_400_000
-  );
-}
-
-/** Streak to display: resets to 0 if the user missed more than a day. */
-export function getActiveStreak(user: {
-  currentStreak: number;
-  lastActive: Date | null;
-}) {
-  if (!user.lastActive) return 0;
-  const gap = daysBetween(toDateKey(user.lastActive), toDateKey());
-  return gap <= 1 ? user.currentStreak : 0;
-}
 
 /** Record activity for today and bump the streak if this is a new day. */
 export async function updateStreak(userId: string) {
   const user = await db.query.users.findFirst({ where: eq(users.id, userId) });
   if (!user) throw new Error("User not found");
 
-  const today = toDateKey();
-  const last = user.lastActive ? toDateKey(user.lastActive) : null;
-
-  if (last === today) {
+  const now = new Date();
+  const activeToday =
+    user.lastActive !== null && toDateKey(user.lastActive) === toDateKey(now);
+  if (activeToday) {
     return {
       currentStreak: user.currentStreak,
       longestStreak: user.longestStreak,
@@ -65,33 +31,87 @@ export async function updateStreak(userId: string) {
     };
   }
 
-  const currentStreak =
-    last && daysBetween(last, today) === 1 ? user.currentStreak + 1 : 1;
+  const currentStreak = nextStreak(user.currentStreak, user.lastActive, now);
   const longestStreak = Math.max(currentStreak, user.longestStreak);
 
   await db
     .update(users)
-    .set({ currentStreak, longestStreak, lastActive: new Date() })
+    .set({ currentStreak, longestStreak, lastActive: now })
     .where(eq(users.id, userId));
 
   return { currentStreak, longestStreak, increased: true };
 }
 
-/** Add points to a user and keep their stored level in sync. */
-export async function awardPoints(userId: string, amount: number) {
-  if (amount <= 0) return;
-  const [updated] = await db
-    .update(users)
-    .set({ points: sql`${users.points} + ${amount}` })
-    .where(eq(users.id, userId))
-    .returning({ points: users.points });
+// ---------- Points ----------
 
-  if (updated) {
-    await db
-      .update(users)
-      .set({ level: calculateLevel(updated.points) })
-      .where(eq(users.id, userId));
-  }
+// Lets the helpers below run on their own or inside a transaction
+type Executor = Pick<typeof db, "insert" | "update">;
+
+/** Add points and update the level in one statement, so they can't disagree. */
+export async function awardPoints(
+  userId: string,
+  amount: number,
+  executor: Executor = db
+) {
+  if (amount <= 0) return;
+  await executor
+    .update(users)
+    .set({
+      points: sql`${users.points} + ${amount}`,
+      level: sql`(${users.points} + ${amount}) / ${POINTS_PER_LEVEL} + 1`,
+    })
+    .where(eq(users.id, userId));
+}
+
+// ---------- Course completion ----------
+
+type Learner = { id: string; name: string | null };
+type FinishedCourse = { id: string; title: string; points: number };
+
+/** Creates the certificate if there isn't one. Returns true when it's new. */
+export async function issueCertificate(
+  user: Learner,
+  course: FinishedCourse,
+  executor: Executor = db
+) {
+  const issued = await executor
+    .insert(certificates)
+    .values({
+      userId: user.id,
+      courseId: course.id,
+      learnerName: user.name ?? "Learner",
+      courseTitle: course.title,
+    })
+    .onConflictDoNothing()
+    .returning({ id: certificates.id });
+  return issued.length > 0;
+}
+
+/**
+ * Marks a course finished, issues its certificate and pays the bonus, all or
+ * nothing. Only the request that sets completedAt and creates the certificate
+ * pays, so double-clicks and re-enrolling can't collect the bonus again.
+ */
+export async function completeCourse(user: Learner, course: FinishedCourse) {
+  return db.transaction(async (tx) => {
+    const flipped = await tx
+      .update(enrollments)
+      .set({ completed: true, completedAt: new Date() })
+      .where(
+        and(
+          eq(enrollments.userId, user.id),
+          eq(enrollments.courseId, course.id),
+          isNull(enrollments.completedAt)
+        )
+      )
+      .returning({ id: enrollments.id });
+    if (flipped.length === 0) return 0;
+
+    const isNew = await issueCertificate(user, course, tx);
+    const bonus = isNew ? course.points : 0;
+    await awardPoints(user.id, bonus, tx);
+    return bonus;
+  });
 }
 
 // ---------- Achievements ----------
@@ -102,6 +122,7 @@ type UserCounts = {
   coursesEnrolled: number;
   longestStreak: number;
   points: number;
+  projectsSubmitted: number;
 };
 
 type AchievementDef = {
@@ -178,6 +199,22 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
     criteria: "points_1000",
     check: (c) => c.points >= 1000,
   },
+  {
+    name: "Project Builder",
+    description: "Submit your first project",
+    icon: "hammer",
+    points: 40,
+    criteria: "projects_1",
+    check: (c) => c.projectsSubmitted >= 1,
+  },
+  {
+    name: "Portfolio Ready",
+    description: "Submit 3 projects",
+    icon: "briefcase",
+    points: 120,
+    criteria: "projects_3",
+    check: (c) => c.projectsSubmitted >= 3,
+  },
 ];
 
 /** Insert the built-in achievements if they don't exist yet. */
@@ -197,7 +234,8 @@ export async function ensureAchievements() {
 }
 
 async function getUserCounts(userId: string): Promise<UserCounts> {
-  const [user, [lessons], [enrolled], [completedCourses]] = await Promise.all([
+  const [user, [lessons], [enrolled], [completedCourses], [projects]] =
+    await Promise.all([
     db.query.users.findFirst({ where: eq(users.id, userId) }),
     db
       .select({ n: count() })
@@ -213,6 +251,10 @@ async function getUserCounts(userId: string): Promise<UserCounts> {
       .where(
         and(eq(enrollments.userId, userId), isNotNull(enrollments.completedAt))
       ),
+    db
+      .select({ n: count() })
+      .from(projectSubmissions)
+      .where(eq(projectSubmissions.userId, userId)),
   ]);
 
   return {
@@ -221,6 +263,7 @@ async function getUserCounts(userId: string): Promise<UserCounts> {
     coursesCompleted: completedCourses?.n ?? 0,
     longestStreak: user?.longestStreak ?? 0,
     points: user?.points ?? 0,
+    projectsSubmitted: projects?.n ?? 0,
   };
 }
 

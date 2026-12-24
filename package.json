@@ -6,11 +6,14 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "fetch:youtube": "tsx components/schema/fetch-youtube-content.ts",
     "lint": "eslint",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
     "db:push": "drizzle-kit push",
     "db:generate": "drizzle-kit generate",
-    "db:studio": "drizzle-kit studio"
+    "db:studio": "drizzle-kit studio",
+    "db:seed": "tsx content/seed.ts",
+    "fetch:youtube": "tsx components/schema/fetch-youtube-content.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",

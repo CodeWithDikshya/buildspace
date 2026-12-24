@@ -2,36 +2,39 @@ import { NextResponse } from "next/server";
 import { db } from "@/components/schema/drizzle";
 import { users } from "@/components/schema";
 import { currentUser } from "@clerk/nextjs/server";
-import { eq } from "drizzle-orm";
-import { getCurrentUser, unauthorized } from "@/lib/user";
+import { and, eq, ne } from "drizzle-orm";
+import { jsonError, withUser } from "@/lib/api";
+import { profileFromClerk } from "@/lib/user";
 
-// POST /api/user/stat/sync — create the DB user if needed and copy
-// the latest profile details (name, email, avatar) from Clerk.
+// POST /api/user/stat/sync — copy the latest name, email, username and
+// avatar from Clerk, so profile edits show up in the app.
 export async function POST() {
-  try {
+  return withUser("USER_SYNC", async (user) => {
     const clerkUser = await currentUser();
-    const user = await getCurrentUser();
-    if (!clerkUser || !user) return unauthorized();
+    if (!clerkUser) return jsonError("Please sign in to continue", 401);
 
-    const email = clerkUser.emailAddresses[0]?.emailAddress ?? user.email;
-    const name =
-      [clerkUser.firstName, clerkUser.lastName].filter(Boolean).join(" ") ||
-      user.name;
+    const { name, email, avatarUrl } = profileFromClerk(clerkUser);
+    const username = clerkUser.username ?? user.username;
 
-    const [updated] = await db
+    // Email and username are unique. Keep the old value if someone has the new one.
+    const taken = async (column: typeof users.email | typeof users.username, value: string) =>
+      !!(await db.query.users.findFirst({
+        where: and(eq(column, value), ne(users.id, user.id)),
+      }));
+
+    await db
       .update(users)
       .set({
-        email,
         name,
-        username: clerkUser.username ?? user.username,
-        avatarUrl: clerkUser.imageUrl,
+        avatarUrl,
+        email: (await taken(users.email, email)) ? user.email : email,
+        username:
+          username && (await taken(users.username, username))
+            ? user.username
+            : username,
       })
-      .where(eq(users.id, user.id))
-      .returning();
+      .where(eq(users.id, user.id));
 
-    return NextResponse.json(updated);
-  } catch (error) {
-    console.error("[USER_SYNC]", error);
-    return NextResponse.json({ error: "Failed to sync user" }, { status: 500 });
-  }
+    return NextResponse.json({ synced: true });
+  });
 }

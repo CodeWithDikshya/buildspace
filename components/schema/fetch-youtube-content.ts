@@ -148,6 +148,7 @@ async function seedCoursesFromPlaylists() {
           snippet.thumbnails?.high?.url || snippet.thumbnails?.default?.url || "",
         duration: estimateDuration(videos.length),
         points: calculatePoints(difficulty, videos.length),
+        difficulty,
       })
       .returning();
 

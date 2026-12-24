@@ -14,6 +14,7 @@ export const courses = pgTable("courses", {
   thumbnail: text("thumbnail"),
   duration: integer("duration").notNull(),
   points: integer("points").default(100).notNull(),
+  difficulty: text("difficulty").default("beginner").notNull(), // beginner | intermediate | advanced
   createdAt: timestamp("created_at").defaultNow().notNull(),
 });
 

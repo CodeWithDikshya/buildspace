@@ -1,96 +1,79 @@
 import Image from "next/image";
 import Link from "next/link";
 import { BookOpen, Clock, Star } from "lucide-react";
-import { Card, CardContent, CardFooter } from "@/components/ui/card";
+import { DifficultyBadge } from "@/components/common/difficulty-badge";
+import { Card, CardContent } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
-import { cn } from "@/lib/utils";
+import { formatDuration } from "@/lib/format";
+import type { CourseSummary } from "@/lib/types";
 
-export interface CourseCardProps {
-  id: string;
-  title: string;
-  description?: string | null;
-  thumbnail?: string | null;
-  /** Duration in minutes */
-  duration: number;
-  points: number;
-  /** 0–100; omit when the user isn't enrolled */
-  progress?: number;
-  className?: string;
-}
-
-function formatDuration(minutes: number) {
-  const h = Math.floor(minutes / 60);
-  const m = minutes % 60;
-  if (h === 0) return `${m}m`;
-  return m === 0 ? `${h}h` : `${h}h ${m}m`;
-}
-
-export function CourseCard({
-  id,
-  title,
-  description,
-  thumbnail,
-  duration,
-  points,
-  progress,
-  className,
-}: CourseCardProps) {
+export function CourseCard({ course }: { course: CourseSummary }) {
   return (
-    <Link href={`/courses/${id}`} className="block">
-      <Card
-        className={cn(
-          "group overflow-hidden p-0 transition-all duration-300 hover:-translate-y-1 hover:shadow-lg",
-          className
-        )}
-      >
-        <div className="relative aspect-video w-full overflow-hidden bg-muted">
-          {thumbnail ? (
+    <Link
+      href={`/courses/${course.id}`}
+      className="group block h-full rounded-xl focus-visible:ring-3 focus-visible:ring-purple-500/60 focus-visible:outline-none"
+    >
+      <Card className="h-full gap-4 pt-0 pb-5 transition-all duration-300 group-hover:-translate-y-1 group-hover:shadow-lg">
+        <div className="relative aspect-video w-full overflow-hidden bg-linear-to-br from-purple-600 to-indigo-700">
+          {course.thumbnail ? (
             <Image
-              src={thumbnail}
-              alt={title}
+              src={course.thumbnail}
+              alt=""
               fill
-              sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
-              className="absolute inset-0 object-cover transition-transform duration-300 group-hover:scale-105"
+              sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw"
+              className="object-cover transition-transform duration-300 group-hover:scale-105"
             />
           ) : (
-            <div className="absolute inset-0 flex items-center justify-center text-muted-foreground">
-              <BookOpen className="size-10" />
+            <div className="flex h-full items-end p-5">
+              <BookOpen
+                aria-hidden="true"
+                className="absolute -top-4 -right-4 size-32 text-white/15"
+              />
+              <p className="line-clamp-2 text-xl leading-snug font-bold text-white">
+                {course.title}
+              </p>
             </div>
           )}
         </div>
 
-        <CardContent className="pt-4">
-          <h3 className="mb-2 line-clamp-1 text-lg font-semibold">{title}</h3>
-          {description && (
-            <p className="line-clamp-2 text-sm text-muted-foreground">
-              {description}
+        <CardContent className="flex flex-1 flex-col px-5">
+          <div className="mb-2">
+            <DifficultyBadge difficulty={course.difficulty} />
+          </div>
+          <h2 className="line-clamp-2 text-base font-semibold">{course.title}</h2>
+          {course.description && (
+            <p className="mt-1 line-clamp-2 text-sm text-gray-600 dark:text-gray-400">
+              {course.description}
             </p>
           )}
 
-          {typeof progress === "number" && (
-            <div className="mt-4 space-y-1">
-              <div className="flex justify-between text-xs text-muted-foreground">
-                <span>Progress</span>
-                <span>{Math.round(progress)}%</span>
+          <div className="mt-auto space-y-3 pt-4">
+            {course.enrolled && (
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-xs text-gray-600">
+                  <span>
+                    {course.completedLessons} of {course.totalLessons} lessons
+                  </span>
+                  <span className="tabular-nums">{course.progress}%</span>
+                </div>
+                <Progress
+                  value={course.progress}
+                  aria-label={`Progress in ${course.title}`}
+                />
               </div>
-              <Progress value={progress} />
+            )}
+            <div className="flex items-center justify-between text-sm text-gray-600 dark:text-gray-400">
+              <span className="flex items-center gap-1.5">
+                <Clock className="size-4" /> About {formatDuration(course.duration)}
+              </span>
+              <span className="flex items-center gap-1.5">
+                <Star className="size-4 fill-yellow-400 text-yellow-400" />
+                {course.points} XP
+              </span>
             </div>
-          )}
+          </div>
         </CardContent>
-
-        <CardFooter className="flex items-center justify-between pb-4 text-sm text-muted-foreground">
-          <span className="flex items-center gap-1">
-            <Clock className="size-4" />
-            {formatDuration(duration)}
-          </span>
-          <span className="flex items-center gap-1">
-            <Star className="size-4 fill-yellow-400 text-yellow-400" />
-            {points} pts
-          </span>
-        </CardFooter>
       </Card>
     </Link>
   );
 }
-
-export default CourseCard;

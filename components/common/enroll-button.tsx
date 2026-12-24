@@ -1,101 +1,102 @@
 "use client";
 
-import { Button } from "@/components/ui/button";
 import { useState } from "react";
-import { useRouter } from "next/navigation";
-import { BookOpen, Loader2, CheckCircle } from "lucide-react";
-
-interface EnrollButtonProps {
-  courseId: string;
-  isEnrolled: boolean;
-  onEnrollChange?: (enrolled: boolean) => void;
-  variant?: "default" | "outline" | "secondary";
-  size?: "default" | "sm" | "lg";
-}
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { BookOpen, Loader2 } from "lucide-react";
+import { useRewardToasts, useToast } from "@/components/providers/toast-provider";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { api } from "@/lib/fetcher";
+import type { Reward } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export function EnrollButton({
   courseId,
-  isEnrolled: initialEnrolled,
-  onEnrollChange,
-  variant = "default",
-  size = "default",
-}: EnrollButtonProps) {
-  const [isEnrolled, setIsEnrolled] = useState(initialEnrolled);
-  const [isLoading, setIsLoading] = useState(false);
-  const router = useRouter();
+  className,
+}: {
+  courseId: string;
+  className?: string;
+}) {
+  const queryClient = useQueryClient();
+  const toast = useToast();
+  const showRewards = useRewardToasts();
 
-  const handleEnroll = async () => {
-    setIsLoading(true);
-    try {
-      const res = await fetch(`/api/courses/${courseId}/enroll`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-      });
-
-      if (res.ok) {
-        setIsEnrolled(true);
-        onEnrollChange?.(true);
-        router.refresh();
-      }
-    } catch (error) {
-      console.error("Failed to enroll:", error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleUnenroll = async () => {
-    setIsLoading(true);
-    try {
-      const res = await fetch(`/api/courses/${courseId}/enroll`, {
-        method: "DELETE",
-      });
-
-      if (res.ok) {
-        setIsEnrolled(false);
-        onEnrollChange?.(false);
-        router.refresh();
-      }
-    } catch (error) {
-      console.error("Failed to unenroll:", error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  if (isEnrolled) {
-    return (
-      <Button
-        onClick={handleUnenroll}
-        disabled={isLoading}
-        variant="outline"
-        size={size}
-        className="border-green-500 text-green-600 hover:bg-green-50 dark:hover:bg-green-950/20"
-      >
-        {isLoading ? (
-          <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-        ) : (
-          <CheckCircle className="h-4 w-4 mr-2" />
-        )}
-        Enrolled
-      </Button>
-    );
-  }
+  const enroll = useMutation({
+    mutationFn: () =>
+      api<Reward>(`/api/courses/${courseId}/enroll`, { method: "POST" }),
+    onSuccess: (reward) => {
+      toast("You're enrolled. Good luck!");
+      showRewards(reward);
+      return queryClient.invalidateQueries();
+    },
+    onError: (error) => toast(error.message, "error"),
+  });
 
   return (
     <Button
-      onClick={handleEnroll}
-      disabled={isLoading}
-      variant={variant}
-      size={size}
-      className="bg-linear-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700"
-    >
-      {isLoading ? (
-        <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-      ) : (
-        <BookOpen className="h-4 w-4 mr-2" />
+      size="lg"
+      onClick={() => enroll.mutate()}
+      disabled={enroll.isPending}
+      className={cn(
+        "bg-linear-to-r from-purple-600 to-indigo-600 px-4 text-white hover:from-purple-700 hover:to-indigo-700",
+        className
       )}
-      Enroll Now
+    >
+      {enroll.isPending ? <Loader2 className="animate-spin" /> : <BookOpen />}
+      Enroll now
     </Button>
+  );
+}
+
+export function LeaveCourseButton({ courseId }: { courseId: string }) {
+  const [open, setOpen] = useState(false);
+  const queryClient = useQueryClient();
+  const toast = useToast();
+
+  const leave = useMutation({
+    mutationFn: () =>
+      api(`/api/courses/${courseId}/enroll`, { method: "DELETE" }),
+    onSuccess: () => {
+      setOpen(false);
+      toast("You've left this course");
+      return queryClient.invalidateQueries();
+    },
+    onError: (error) => toast(error.message, "error"),
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogTrigger
+        render={
+          <Button variant="ghost" size="sm" className="w-full text-gray-500" />
+        }
+      >
+        Leave course
+      </DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Leave this course?</DialogTitle>
+        <DialogDescription>
+          Your finished lessons and XP are kept, so you can come back and carry
+          on.
+        </DialogDescription>
+        <div className="mt-6 flex justify-end gap-2">
+          <DialogClose render={<Button variant="outline" />}>Stay</DialogClose>
+          <Button
+            variant="destructive"
+            onClick={() => leave.mutate()}
+            disabled={leave.isPending}
+          >
+            Leave course
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }
